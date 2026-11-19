@@ -15,12 +15,16 @@ The web server imports the bot's own code, so the rules, roles, night order, sto
 
 | File | Purpose |
 |---|---|
-| `mafia_bot.py`, `texts.py` | The bot and all texts (six languages). Includes the `/web` command that sends website codes. The web version reuses both |
+| `mafia_bot.py` | The bot. Includes `/web` (website codes), `/translate` and `/review` |
+| `translations/*.json` | **All texts**, one file per language (`ru` is the reference). Edited through the translation system, committed automatically |
+| `texts.py` | Loads `translations/*.json` and reloads them on the fly when a file changes |
+| `i18n.py` | Translation suggestions: validation, review queue, language moderators |
 | `web_server.py` | Web game server: rooms, game flow, logins, WebSocket updates |
 | `web/index.html` | The multiplayer web app (served by `web_server.py`) |
 | `web/offline.html` | One-phone "host mode" version, works without a server |
 | `deploy/mafiaweb.service` | systemd service for the web server |
 | `deploy/Caddyfile` | HTTPS proxy config (Caddy gets the certificate automatically) |
+| `deploy/cloudflare-worker.js` | Second address on Cloudflare Workers, for networks that block duckdns.org |
 | `.github/workflows/deploy.yml` | Auto-deploy: every push to `main` updates the server |
 | `requirements.txt` | Python packages |
 | `.env`, `mafia.db` | Secrets and data. **Only on the server, never in Git** |
@@ -58,9 +62,17 @@ Passwords must travel over HTTPS, and HTTPS needs a domain.
 
 **On the server** (Oracle's Ubuntu image also blocks ports in its own firewall):
 
+Check where the `REJECT` rule is, then put the two new rules **above** it (rules are checked top to bottom; anything below `REJECT` never applies):
+
 ```bash
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+sudo iptables -L INPUT -n --line-numbers
+```
+
+If `REJECT` is on line 5, insert at 5 (otherwise use its number):
+
+```bash
+sudo iptables -I INPUT 5 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+sudo iptables -I INPUT 5 -m state --state NEW -p tcp --dport 443 -j ACCEPT
 sudo netfilter-persistent save
 ```
 
@@ -138,9 +150,64 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 
 Test it: **Actions → Deploy to Oracle VM → Run workflow**. A green check means the server pulled the code and restarted both services.
 
+### 9. Connect translations to GitHub (optional)
+
+Without this, approved translations still go live, but stay only on the server. With it, every approval is also a commit in the repository.
+
+1. On GitHub: your avatar → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
+2. Name: `mafianext-translations`. Expiration: up to a year (put a reminder to renew it; the admin page shows an error when it expires).
+3. **Repository access** → *Only select repositories* → `mafianext/mafia`.
+4. **Permissions** → **Repository permissions** → **Contents** → *Read and write*. Nothing else.
+5. **Generate token** and copy it (it's shown once).
+
+On the server:
+
+```bash
+printf '\nGITHUB_TOKEN=paste-the-token-here\nGITHUB_REPO=mafianext/mafia\n' >> ~/mafia/.env
+sudo systemctl restart mafiaweb
+```
+
+Check: Profile → Admin shows "GitHub connected".
+
+### 10. A second address through Cloudflare (if a network blocks duckdns.org)
+
+Some networks, like school filters, block dynamic-DNS domains such as `duckdns.org`. Cloudflare Workers gives a free second address, `mafianext.<your-name>.workers.dev`, that forwards everything (pages, logins, the live game connection) to the server. Both addresses work at the same time.
+
+1. On [cloudflare.com](https://dash.cloudflare.com) (free plan): **Workers & Pages** → **Create** → **Start with Hello World** → name it `mafianext` → **Deploy**.
+2. **Edit code** → delete everything → paste the contents of `deploy/cloudflare-worker.js` → **Deploy**.
+3. On the server, make a secret key and copy it:
+   ```bash
+   openssl rand -hex 24
+   ```
+4. In Cloudflare: the worker → **Settings** → **Variables and Secrets** → **Add** → Type **Secret**, Name `PROXY_SECRET`, Value: the key → **Deploy**.
+5. On the server, add the same key and restart the site:
+   ```bash
+   printf '\nPROXY_SECRET=paste-the-key\n' >> ~/mafia/.env
+   sudo systemctl restart mafiaweb
+   ```
+6. Open `https://mafianext.<your-name>.workers.dev` (the address is shown on the worker's page).
+
+The key lets the server see each player's real IP through Cloudflare, so the login lockout after wrong passwords applies to that one player, not to everyone on the same network. Without the key the site still works.
+
+Optionally, make the bot's `/web` message point to this address, so it works on the blocked network too: change `WEB_URL` in `~/mafia/.env` and run `sudo systemctl restart mafiabot`.
+
+The free plan allows 100,000 requests a day; a page load is a few requests and a whole game over one live connection counts as one, so this is plenty.
+
+## Translations
+
+All texts live in `translations/<lang>.json`. Anyone with an account (website login or Telegram) can suggest a translation; the owner or a moderator of that language approves it.
+
+- **Suggest on the website:** Translate page. Pick a language (with % done), filter untranslated lines, search, suggest. Your suggestions and their status are listed beside.
+- **Suggest in Telegram:** `/translate` → pick a language → the bot sends untranslated lines one by one; reply with the translation, or press Skip / Stop.
+- **Checks:** a translation must keep the original's placeholders (`{v}`), HTML tags (`<b>`) and valid word forms (`[he|she]`, `day | days`). Broken text is refused with an explanation. One person can have up to 20 suggestions waiting.
+- **Review:** on the website (Review page: approve, reject, or edit and approve) or in Telegram — reviewers get each new suggestion with ✅/❌ buttons; `/review` lists pending ones. The author is told the decision.
+- **Moderators:** Profile → Admin → tick language codes next to a person. A moderator reviews that language; their own edits there apply at once, like the owner's.
+- **After approval:** the text is live in the bot and on the website within seconds (no restart) and committed to GitHub as `Translation tt: T.btn_play` with the author and reviewer. Commits that change only translations don't restart the server.
+- **Editing the files directly on GitHub** also works: the deploy picks them up without a restart. A broken file is refused before it reaches the server.
+
 ## Everyday workflow
 
-Edit a file on GitHub (pencil icon) or upload a new version → **Commit**. GitHub Actions deploys within about a minute: it pulls the code, installs packages, and restarts the bot and the web server. Running games continue after the restart.
+Edit a file on GitHub (pencil icon) or upload a new version → **Commit**. GitHub Actions deploys within about a minute. It first checks the new version in a temporary folder (Python compiles, translation files are valid JSON) and stops if something is broken, leaving the server untouched. Then it pulls the code, installs packages, and restarts the bot and the web server. Running games continue after the restart. Commits that change only `translations/` or READMEs are pulled without a restart.
 
 The old Cloud Shell routine (`scp` + `ssh` + `systemctl restart`) is no longer needed. Don't edit files directly on the server either, because the next deploy overwrites them.
 
@@ -176,7 +243,7 @@ Paste the printed key into the repo under **Settings → Deploy keys → Add dep
 ## Good to know
 
 - **Passwords** are stored only as scrypt hashes. After 5 wrong attempts a username is locked for 10 minutes (a reset lifts the lock).
-- **Languages:** the site offers all six bot languages. Game texts (roles, stories, buttons from `texts.py`) are translated; the few site-only texts (login, accounts) and the bot's `/web` message use Russian for Tatar, Kazakh, Kyrgyz and Bashkir until translated. The `/web` menu labels in those four languages are my translations, so please check them.
+- **Languages:** untranslated lines fall back to Russian. The Translate page shows exactly what's missing per language.
 - **Settings are shared with the bot** (for linked accounts), but the bot keeps its own copy in memory: a change made on the site reaches the bot after its next restart (every deploy restarts it). The bot also drops the web-only *Night moves* setting when it saves its own settings, so check it before a web game.
-- **Site data** lives in the same `mafia.db` in tables the bot doesn't use: `web_accounts`, `web_guests` (site-only profiles), `web_rooms`, `web_games`, `link_codes` (shared with `/web`).
+- **Site data** lives in the same `mafia.db` in tables the bot doesn't use: `web_accounts`, `web_guests` (site-only profiles), `web_rooms`, `web_games`, `link_codes` (shared with `/web`), `tr_suggestions`, `tr_moderators`.
 - The 1 GB Micro VM handles the bot, the web server and Caddy together with room to spare for a few dozen simultaneous players.

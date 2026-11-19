@@ -13,6 +13,9 @@ Environment (.env, same file as the bot):
   WEB_PORT=8080          port for Caddy to proxy to (optional)
   WEB_URL=https://...    the site address, shown by the bot's /web command (optional)
   BOT_USERNAME=...       bot username shown on the login page (optional, default MafiaNextBot)
+  GITHUB_TOKEN=...       token allowed to write to the repository: approved translations are committed
+  GITHUB_REPO=owner/repo the repository, e.g. mafianext/mafia
+  GITHUB_BRANCH=main     branch to commit translations to (optional)
 
 Run:  python web_server.py
 """
@@ -32,8 +35,12 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+import asyncio
+
+import i18n
 import mafia_bot as mb
-from texts import LANG_NAMES, PRESET_NAMES, ROLE_DESC, ROLE_EMOJI, ROLE_NAMES, T, TEAM_NAMES
+import texts
+from texts import LANG_NAMES, PRESET_NAMES, ROLE_DESC, ROLE_EMOJI, ROLE_NAMES, T, TEAM_NAMES, WEB
 
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "web"
@@ -41,6 +48,12 @@ PORT = int(os.getenv("WEB_PORT", "8080"))
 BOT_USERNAME = os.getenv("BOT_USERNAME", "MafiaNextBot")
 SECRET = hashlib.sha256(("mafia-web-session:" + mb.TOKEN).encode()).digest()
 SESSION_DAYS = 180
+GH_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GH_REPO = os.getenv("GITHUB_REPO", "").strip()
+GH_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip() or "main"
+GH_API = os.getenv("GITHUB_API", "https://api.github.com").rstrip("/")
+PROXY_SECRET = os.getenv("PROXY_SECRET", "").strip()   # shared with the Cloudflare worker (second address)
+GH = {"error": None, "last": None}   # status shown on the admin page
 
 log = logging.getLogger("mafia-web")
 DB = mb.DB
@@ -245,7 +258,13 @@ def failed(key):
 
 
 def client_ip(request):
-    # The server only listens on 127.0.0.1, so requests come through Caddy, which sets this header.
+    # Through the Cloudflare worker: everyone arrives from Cloudflare's addresses, so the worker passes
+    # the player's real IP, signed with the shared secret (it can't be faked without the secret).
+    if PROXY_SECRET and hmac.compare_digest(request.headers.get("X-Proxy-Secret", ""), PROXY_SECRET):
+        ip = request.headers.get("X-Client-IP", "").strip()
+        if ip:
+            return ip
+    # Directly: the server only listens on 127.0.0.1, so requests come through Caddy, which sets this header.
     return request.headers.get("X-Forwarded-For", request.remote or "").split(",")[0].strip()
 
 
@@ -929,7 +948,8 @@ def state_for(uid):
     acc = account(uid)
     s = {"t": "state", "me": {"uid": uid, "nick": u.get("nick", "?"), "gender": u.get("gender"),
                               "lang": lang, "login": acc["login"] if acc else None, "linked": uid > 0,
-                              "owner": uid == mb.OWNER_ID}}
+                              "owner": uid == mb.OWNER_ID, "can_translate": i18n.has_account(uid),
+                              "review_langs": i18n.review_langs(uid), "pending_reviews": i18n.pending_count(uid)}}
     g = room_of(uid)
     if g:
         s["room"] = room_state(g, uid, lang)
@@ -962,11 +982,146 @@ def leaders_list():
 
 
 def admin_list(query):
+    """Website accounts and Telegram players (to make them language moderators), newest first."""
     q = f"%{str(query or '').strip()}%"
-    rows = DB.execute("SELECT uid, login, created_at FROM web_accounts WHERE login LIKE ? "
-                      "ORDER BY created_at DESC LIMIT 100", (q,)).fetchall()
-    return [{"uid": r["uid"], "login": r["login"], "nick": uname(r["uid"]), "linked": r["uid"] > 0,
-             "created": r["created_at"]} for r in rows]
+    mods = i18n.moderators()
+    rows = DB.execute(
+        "SELECT a.uid, a.login, a.created_at FROM web_accounts a "
+        "LEFT JOIN users u ON u.uid = a.uid LEFT JOIN web_guests g ON g.uid = a.uid "
+        "WHERE a.login LIKE ? OR u.nick LIKE ? OR g.nick LIKE ? ORDER BY a.created_at DESC LIMIT 100",
+        (q, q, q)).fetchall()
+    out = [{"uid": r["uid"], "login": r["login"], "nick": uname(r["uid"]), "linked": r["uid"] > 0,
+            "mods": mods.get(r["uid"], [])} for r in rows]
+    seen = {r["uid"] for r in out}
+    if str(query or "").strip():
+        for r in DB.execute("SELECT uid, nick FROM users WHERE nick LIKE ? ORDER BY registered_at DESC LIMIT 50", (q,)):
+            if r["uid"] not in seen:
+                acc = account(r["uid"])
+                out.append({"uid": r["uid"], "login": acc["login"] if acc else None, "nick": r["nick"], "linked": True,
+                            "mods": mods.get(r["uid"], [])})
+    for uid, langs in mods.items():   # moderators are always listed
+        if uid not in seen and not any(o["uid"] == uid for o in out):
+            acc = account(uid)
+            out.append({"uid": uid, "login": acc["login"] if acc else None, "nick": uname(uid), "linked": uid > 0,
+                        "mods": langs})
+    return out
+
+
+def admin_state(query):
+    return {"t": "admin", "rows": admin_list(query), "github": {
+        "on": bool(GH_TOKEN and GH_REPO), "repo": GH_REPO, "error": GH["error"], "last": GH["last"]}}
+
+
+def tr_row_view(r):
+    ref = i18n.units(i18n.load_file(i18n.REF)).get(r["key"])
+    return {"id": r["id"], "lang": r["lang"], "key": r["key"], "label": i18n.label(r["key"]), "ref": ref,
+            "old": r["old_text"], "text": r["text"], "author": uname(r["author_uid"]), "status": r["status"],
+            "created": r["created_at"], "forms": i18n.is_forms(r["key"], i18n.load_file(i18n.REF))}
+
+
+# ======================== translations ========================
+async def translation_action(uid, a, m):
+    lang = m.get("lang")
+    try:
+        if a == "tr_list":
+            if lang not in LANG_NAMES:     # first visit: own language, else the first one with gaps
+                prog = i18n.progress()
+                mine_ = lang_of(uid)
+                gaps = [l for l in LANG_NAMES if prog[l][0] < prog[l][1]]
+                lang = mine_ if mine_ != i18n.REF and mine_ in LANG_NAMES else (gaps[0] if gaps else "en")
+            await send(uid, {"t": "tr_list", "lang": lang, "rows": i18n.strings(lang, uid),
+                             "progress": i18n.progress(), "can_review": i18n.can_review(uid, lang)})
+        elif a == "tr_suggest":
+            result = i18n.suggest(uid, lang, str(m.get("key") or ""), m.get("text"))
+            if result == "applied":
+                await apply_now()
+            await send(uid, {"t": "tr_done", "result": result, "key": m.get("key"), "lang": lang})
+            await broadcast()     # reviewers' pending counters
+        elif a in ("tr_pending", "tr_review"):
+            if a == "tr_review":
+                text = m.get("text") if m.get("edit") else None
+                i18n.review(to_int(m.get("id")), uid, bool(m.get("approve")), text)
+                await apply_now()
+            await send(uid, {"t": "tr_pending", "rows": [tr_row_view(r) for r in i18n.pending_for(uid)]})
+            await broadcast()     # the pending counter in everyone's menu
+        elif a == "tr_mine":
+            await send(uid, {"t": "tr_mine", "rows": [tr_row_view(r) for r in i18n.mine(uid)]})
+        elif a == "tr_mod":
+            if uid != mb.OWNER_ID:
+                raise Oops("owner_only")
+            i18n.set_moderator(to_int(m.get("uid")), lang, bool(m.get("on")))
+            await send(uid, admin_state(m.get("q")))
+    except i18n.TrError as e:
+        await send(uid, {"t": "toast", "key": e.key, "kw": e.kw})
+
+
+async def apply_now():
+    """Writes approved translations into translations/*.json; texts reload in both processes."""
+    if i18n.apply_approved():
+        texts.reload_if_changed()
+
+
+async def gh_commit(session, row):
+    """Commits one approved unit to GitHub: changes just that unit in the file as it is on GitHub."""
+    path = f"translations/{row['lang']}.json"
+    url = f"{GH_API}/repos/{GH_REPO}/contents/{path}"
+    headers = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mafianext-web"}
+    async with session.get(url, params={"ref": GH_BRANCH}, headers=headers) as r:
+        if r.status == 404:
+            data, sha = {"LANG_NAME": row["lang"]}, None
+        elif r.status != 200:
+            raise RuntimeError(f"GET {path}: HTTP {r.status} {(await r.text())[:200]}")
+        else:
+            body = await r.json()
+            data = json.loads(base64.b64decode(body["content"]).decode("utf-8"))
+            sha = body["sha"]
+    if i18n.units(data).get(row["key"]) == row["text"]:
+        return "unchanged"
+    i18n.set_unit(data, row["key"], row["text"], i18n.load_file(i18n.REF))
+    author = uname(row["author_uid"])
+    reviewer = uname(row["reviewer_uid"]) if row["reviewer_uid"] else author
+    message = f"Translation {row['lang']}: {row['key']}\n\nSuggested by {author}, approved by {reviewer} (#{row['id']})."
+    payload = {"message": message, "branch": GH_BRANCH,
+               "content": base64.b64encode(i18n.dump(data).encode("utf-8")).decode()}
+    if sha:
+        payload["sha"] = sha
+    async with session.put(url, json=payload, headers=headers) as r:
+        if r.status not in (200, 201):
+            raise RuntimeError(f"PUT {path}: HTTP {r.status} {(await r.text())[:200]}")
+        return (await r.json())["commit"]["sha"]
+
+
+async def translations_loop(app):
+    """Every 2 seconds: reload texts, apply approved translations, commit them to GitHub one by one."""
+    import aiohttp
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        while True:
+            try:
+                texts.reload_if_changed()
+                await apply_now()
+                if GH_TOKEN and GH_REPO:
+                    for row in i18n.to_commit():
+                        try:
+                            sha = await gh_commit(session, row)
+                        except Exception as e:     # network, conflict, bad token: retry later
+                            GH["error"] = str(e)[:300]
+                            log.warning("GitHub commit failed for #%s: %s", row["id"], e)
+                            await asyncio.sleep(20)
+                            break
+                        i18n.mark_committed(row["id"], sha)
+                        GH["error"], GH["last"] = None, mb.iso(mb.now_utc())
+            except Exception:
+                log.exception("translations loop failed")
+            await asyncio.sleep(2)
+
+
+async def start_loops(app):
+    app["tr_task"] = asyncio.create_task(translations_loop(app))
+
+
+async def stop_loops(app):
+    app["tr_task"].cancel()
 
 
 # ======================== connections ========================
@@ -999,6 +1154,9 @@ async def handle(uid, m):
         if a == "leaders":
             await send(uid, {"t": "leaders", "rows": leaders_list()})
             return
+        if a in ("tr_list", "tr_suggest", "tr_pending", "tr_review", "tr_mine", "tr_mod"):
+            await translation_action(uid, a, m)
+            return
         if a in ("admin_list", "admin_reset"):
             if uid != mb.OWNER_ID:
                 raise Oops("owner_only")
@@ -1010,7 +1168,7 @@ async def handle(uid, m):
                 temp = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
                 set_password(target, temp)
                 temp = {"login": account(target)["login"], "password": temp}
-            await send(uid, {"t": "admin", "rows": admin_list(m.get("q")), "temp": temp})
+            await send(uid, {**admin_state(m.get("q")), "temp": temp})
             return
         if a == "create_account":
             if account(uid):
@@ -1115,7 +1273,7 @@ async def api_config(_request):
 async def api_texts(_request):
     return web.json_response({
         "T": T, "ROLE_NAMES": ROLE_NAMES, "ROLE_DESC": ROLE_DESC, "ROLE_EMOJI": ROLE_EMOJI,
-        "TEAM_NAMES": TEAM_NAMES, "PRESET_NAMES": PRESET_NAMES, "LANG_NAMES": LANG_NAMES,
+        "TEAM_NAMES": TEAM_NAMES, "PRESET_NAMES": PRESET_NAMES, "LANG_NAMES": LANG_NAMES, "WEB": WEB,
         "ROLE_ORDER": mb.ROLE_ORDER, "MAX_COUNT": mb.MAX_COUNT, "MAFIA_TEAM": sorted(mb.MAFIA_TEAM),
         "SETTINGS": {**mb.SETTINGS_SPEC, **WEB_EXTRA},
     }, headers={"Cache-Control": "no-cache"})
@@ -1217,6 +1375,8 @@ def make_app():
     app.router.add_post("/api/code", api_code)
     app.router.add_get("/health", lambda _r: web.Response(text="ok"))
     app.router.add_static("/static/", STATIC)
+    app.on_startup.append(start_loops)
+    app.on_cleanup.append(stop_loops)
     return app
 
 

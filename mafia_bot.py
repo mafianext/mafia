@@ -33,6 +33,8 @@ from telegram.error import BadRequest, Forbidden
 from telegram.ext import (ApplicationBuilder, CallbackQueryHandler,
                           CommandHandler, ContextTypes, MessageHandler, filters)
 
+import i18n
+import texts
 from texts import (COMMANDS, LANG_NAMES, PRESET_NAMES, ROLE_DESC, ROLE_EMOJI,
                    ROLE_NAMES, STORIES, T, TEAM_NAMES)
 
@@ -1987,7 +1989,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     for prefix, handler in (("p:", on_player_button), ("go:", on_go), ("rm:", on_room_button),
                             ("v:", on_ballot), ("r:", on_rps), ("own:", on_owner_button),
-                            ("rl:", on_roles_button)):
+                            ("rl:", on_roles_button), ("tr:", on_tr_button)):
         if data.startswith(prefix):
             await handler(update, context)
             return
@@ -2323,6 +2325,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await apply_nick(update, context, update.message.text)
     elif awaiting == "name":
         await apply_real_name(update, context, update.message.text)
+    elif awaiting == "tr":
+        await apply_tr_text(update, context, update.message.text)
     else:
         if awaiting == "photo":
             context.user_data["awaiting"] = "photo"
@@ -2390,6 +2394,172 @@ async def cmd_web(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                     disable_web_page_preview=True)
 
 
+# ======================== ПЕРЕВОДЫ ========================
+# Предложить перевод: /translate. Проверить чужие (админ и модераторы языков): /review и кнопки
+# в уведомлениях. Одобренное применяет сайт (web_server.py): пишет в translations/*.json и коммитит
+# на GitHub; бот перечитывает тексты на лету.
+def tr_lang_name(lang):
+    return texts.LANG_NAMES.get(lang, lang)
+
+
+def tr_card(uid, lang, key):
+    L = lang_of(uid)
+    cur = i18n.current(lang, key)
+    text = t(L, "tr_card", language=tr_lang_name(lang), line=html.escape(i18n.label(key)),
+             ref=i18n.show(i18n.units(i18n.load_file(i18n.REF))[key]),
+             cur=i18n.show(cur) if cur else f"<i>{t(L, 'tr_no_translation')}</i>")
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton(t(L, "btn_tr_skip"), callback_data="tr:s"),
+                                    InlineKeyboardButton(t(L, "btn_tr_stop"), callback_data="tr:x")]])
+    return text, markup
+
+
+def review_card(row, L):
+    text = t(L, "tr_review_card", id=row["id"], language=tr_lang_name(row["lang"]),
+             line=html.escape(i18n.label(row["key"])), author=html.escape(i18n.name_of(row["author_uid"])),
+             ref=i18n.show(i18n.units(i18n.load_file(i18n.REF)).get(row["key"])),
+             old=i18n.show(row["old_text"]) if row["old_text"] else f"<i>{t(L, 'tr_no_translation')}</i>",
+             new=i18n.show(row["text"]))
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton(t(L, "btn_tr_ok"), callback_data=f"tr:a:{row['id']}"),
+                                    InlineKeyboardButton(t(L, "btn_tr_no"), callback_data=f"tr:r:{row['id']}")]])
+    return text, markup
+
+
+async def send_next_tr(context, uid, chat_id):
+    state = context.user_data.get("tr") or {}
+    lang = state.get("lang")
+    key = i18n.next_missing(lang, skip=state.get("skip", [])) if lang else None
+    if not key:
+        context.user_data.pop("tr", None)
+        context.user_data.pop("awaiting", None)
+        await context.bot.send_message(chat_id, t(lang_of(uid), "tr_all_done", url=WEB_URL or t(lang_of(uid), "web_site")),
+                                       disable_web_page_preview=True)
+        return
+    state["key"] = key
+    context.user_data["tr"] = state
+    context.user_data["awaiting"] = "tr"
+    text, markup = tr_card(uid, lang, key)
+    await context.bot.send_message(chat_id, text, parse_mode=HTML, reply_markup=markup)
+
+
+async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ensure_user(update.effective_user)
+    L = lang_of(update.effective_user.id)
+    rows = [[InlineKeyboardButton(name, callback_data=f"tr:L:{code}")] for code, name in texts.LANG_NAMES.items()]
+    await update.message.reply_text(t(L, "tr_choose_lang"), reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = ensure_user(update.effective_user)["uid"]
+    L = lang_of(uid)
+    if not i18n.review_langs(uid):
+        await update.message.reply_text(t(L, "tr_no_rights"))
+        return
+    rows = i18n.pending_for(uid, limit=10)
+    if not rows:
+        await update.message.reply_text(t(L, "tr_none_pending"))
+    for row in rows:
+        text, markup = review_card(row, L)
+        await update.message.reply_text(text, parse_mode=HTML, reply_markup=markup)
+
+
+async def apply_tr_text(update, context, text):
+    uid = update.effective_user.id
+    L = lang_of(uid)
+    state = context.user_data.get("tr") or {}
+    try:
+        result = i18n.suggest(uid, state["lang"], state["key"], text)
+    except i18n.TrError as e:
+        context.user_data["awaiting"] = "tr"
+        await update.message.reply_text("⚠️ " + t(L, e.key, **e.kw))
+        return
+    except KeyError:
+        return
+    state.setdefault("skip", []).append(state["key"])    # don't offer the same line again
+    await update.message.reply_text(t(L, "tr_applied" if result == "applied" else "tr_sent"))
+    await send_next_tr(context, uid, update.effective_chat.id)
+
+
+async def on_tr_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    uid = q.from_user.id
+    L = lang_of(uid)
+    parts = q.data.split(":")
+    if parts[1] == "L" and len(parts) == 3 and parts[2] in texts.LANG_NAMES:
+        await q.answer()
+        context.user_data["tr"] = {"lang": parts[2], "skip": []}
+        await send_next_tr(context, uid, q.message.chat_id)
+    elif parts[1] == "s":
+        await q.answer()
+        state = context.user_data.get("tr")
+        if state and state.get("key"):
+            state.setdefault("skip", []).append(state["key"])
+            await send_next_tr(context, uid, q.message.chat_id)
+    elif parts[1] == "x":
+        await q.answer()
+        context.user_data.pop("tr", None)
+        context.user_data.pop("awaiting", None)
+        await q.edit_message_reply_markup(None)
+    elif parts[1] in ("a", "r") and len(parts) == 3 and parts[2].isdigit():
+        try:
+            row = i18n.review(int(parts[2]), uid, parts[1] == "a")
+        except i18n.TrError as e:
+            await q.answer(t(L, e.key, **e.kw), show_alert=True)
+            row = i18n.get(int(parts[2]))
+            if row and row["status"] != "pending":
+                await q.edit_message_reply_markup(None)
+            return
+        await q.answer()
+        verdict = t(L, "tr_decided_ok" if row["status"] == "approved" else "tr_decided_no",
+                    who=html.escape(i18n.name_of(uid)))
+        text, _ = review_card(row, L)
+        await safe_edit(q, text + "\n\n" + verdict, None)
+    else:
+        await q.answer()
+
+
+async def set_commands(app):
+    for lang in COMMANDS:
+        try:
+            await app.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS[lang]],
+                                          language_code=None if lang == "en" else lang)
+        except Exception:
+            logging.exception("Не удалось задать меню команд для языка %s", lang)
+
+
+async def i18n_loop(app):
+    """Каждые 5 секунд: перечитать тексты, разослать уведомления о предложениях и решениях."""
+    commands = json.dumps(COMMANDS, ensure_ascii=False)
+    while True:
+        try:
+            if texts.reload_if_changed() and json.dumps(COMMANDS, ensure_ascii=False) != commands:
+                commands = json.dumps(COMMANDS, ensure_ascii=False)
+                await set_commands(app)
+            for row in i18n.to_notify():
+                for rid in i18n.reviewers(row["lang"]):
+                    if rid == row["author_uid"]:
+                        continue
+                    text, markup = review_card(row, lang_of(rid))
+                    try:
+                        await app.bot.send_message(rid, text, parse_mode=HTML, reply_markup=markup)
+                    except Exception:
+                        logging.warning("Не удалось отправить предложение перевода %s → %s", row["id"], rid)
+                i18n.mark(row["id"], "notified")
+            for row in i18n.decided_to_notify():
+                author = row["author_uid"]
+                if author > 0 and author != row["reviewer_uid"]:
+                    L = lang_of(author)
+                    key = "tr_author_ok" if row["status"] == "approved" else "tr_author_no"
+                    try:
+                        await app.bot.send_message(author, t(L, key, language=tr_lang_name(row["lang"]),
+                                                             line=html.escape(i18n.label(row["key"]))), parse_mode=HTML)
+                    except Exception:
+                        pass
+                i18n.mark(row["id"], "author_notified")
+        except Exception:
+            logging.exception("Ошибка в цикле переводов")
+        await asyncio.sleep(5)
+
+
 async def cmd_leave(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     g = room_of(uid)
@@ -2454,12 +2624,8 @@ async def post_init(app):
     global BOT_USERNAME
     BOT_USERNAME = (await app.bot.get_me()).username
     app.create_task(cleanup_loop(app))
-    for lang in COMMANDS:
-        try:
-            await app.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS[lang]],
-                                          language_code=None if lang == "en" else lang)
-        except Exception:
-            logging.exception("Не удалось задать меню команд для языка %s", lang)
+    app.create_task(i18n_loop(app))
+    await set_commands(app)
 
 
 def main():
@@ -2472,7 +2638,8 @@ def main():
     for name, func in [("start", cmd_start), ("rooms", cmd_rooms), ("join", cmd_rooms), ("roles", cmd_roles),
                        ("leave", cmd_leave), ("role", cmd_role), ("profile", cmd_profile),
                        ("panel", cmd_panel), ("takehost", cmd_takehost),
-                       ("cancel", cmd_cancel), ("myid", cmd_myid), ("web", cmd_web)]:
+                       ("cancel", cmd_cancel), ("myid", cmd_myid), ("web", cmd_web),
+                       ("translate", cmd_translate), ("review", cmd_review)]:
         app.add_handler(CommandHandler(name, func, filters=private))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(private & filters.PHOTO, on_photo))
