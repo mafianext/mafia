@@ -12,7 +12,7 @@
 | Адрес | Когда использовать |
 |---|---|
 | **https://mafianext.duckdns.org** | Основной адрес. Бесплатный домен от [DuckDNS](https://www.duckdns.org), HTTPS от Let's Encrypt через Caddy |
-| **https://fragrant-field-aef8.shamilganiev7.workers.dev** | Тот же сайт через Cloudflare Workers — для сетей, где заблокирован `duckdns.org` (например, школьный фильтр). См. шаг 10 |
+| **https://mafia.shamilganiev7.workers.dev** | Тот же сайт через Cloudflare Workers — для сетей, где заблокирован `duckdns.org` (например, школьный фильтр). См. шаг 10 |
 | **[t.me/MafiaNextBot](https://t.me/MafiaNextBot)** | Telegram-бот |
 
 Оба адреса сайта ведут на один и тот же сервер: комнаты, аккаунты и очки общие. Вход запоминается отдельно для каждого адреса.
@@ -201,7 +201,7 @@ sudo systemctl restart mafiaweb
    printf '\nPROXY_SECRET=вставьте-ключ\n' >> ~/mafia/.env
    sudo systemctl restart mafiaweb
    ```
-6. Откройте `https://fragrant-field-aef8.shamilganiev7.workers.dev` (адрес показан на странице воркера).
+6. Откройте `https://mafia.shamilganiev7.workers.dev` (адрес показан на странице воркера).
 
 Ключ нужен, чтобы сервер видел настоящий IP каждого игрока, пришедшего через Cloudflare: тогда блокировка после неверных паролей касается только этого игрока, а не всех в той же сети. Без ключа сайт тоже работает.
 

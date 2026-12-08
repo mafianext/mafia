@@ -12,7 +12,7 @@ The party game Mafia in two forms that share one database:
 | Address | When to use it |
 |---|---|
 | **https://mafianext.duckdns.org** | The main address. Free domain from [DuckDNS](https://www.duckdns.org), HTTPS from Let's Encrypt via Caddy |
-| **https://fragrant-field-aef8.shamilganiev7.workers.dev** | The same site through Cloudflare Workers, for networks that block `duckdns.org` (for example, a school filter). See step 10 |
+| **https://mafia.shamilganiev7.workers.dev** | The same site through Cloudflare Workers, for networks that block `duckdns.org` (for example, a school filter). See step 10 |
 | **[t.me/MafiaNextBot](https://t.me/MafiaNextBot)** | The Telegram bot |
 
 Both website addresses lead to the same server: rooms, accounts and points are shared. A login is remembered separately for each address.
@@ -201,7 +201,7 @@ Some networks, like school filters, block dynamic-DNS domains such as `duckdns.o
    printf '\nPROXY_SECRET=paste-the-key\n' >> ~/mafia/.env
    sudo systemctl restart mafiaweb
    ```
-6. Open `https://fragrant-field-aef8.shamilganiev7.workers.dev` (the address is shown on the worker's page).
+6. Open `https://mafia.shamilganiev7.workers.dev` (the address is shown on the worker's page).
 
 The key lets the server see each player's real IP through Cloudflare, so the login lockout after wrong passwords applies to that one player, not to everyone on the same network. Without the key the site still works.
 
