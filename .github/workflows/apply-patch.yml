@@ -1,0 +1,60 @@
+name: Apply patches
+
+# Claude's way to change files of any size without a direct git push:
+# it commits a small patch (made with `git format-patch`) into patches/,
+# this workflow applies it as a normal commit with the original message and author,
+# removes the patch and starts the deploy. If a patch doesn't apply, nothing changes
+# and the run fails, so the problem is visible.
+
+on:
+  push:
+    branches: [main]
+    paths: ['patches/**']
+  workflow_dispatch:
+
+concurrency: apply-patches
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply patches
+        id: apply
+        run: |
+          set -e
+          shopt -s nullglob
+          files=(patches/*.patch)
+          if [ ${#files[@]} -eq 0 ]; then echo "No patches."; echo "applied=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          BASE=$(git rev-parse HEAD)
+          # Apply every patch as its own commit (message and author come from the patch).
+          git am --3way "${files[@]}"
+          # Remove the patch files, folded into the last applied commit.
+          git rm -q -r patches
+          git commit -q --amend --no-edit
+          git log --oneline "$BASE"..HEAD
+          echo "applied=${#files[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the result
+        if: steps.apply.outputs.applied != '0'
+        run: |
+          python3 -m py_compile *.py
+          python3 -c "import json, glob; [json.load(open(f, encoding='utf-8')) for f in glob.glob('translations/*.json')]"
+
+      - name: Push and deploy
+        if: steps.apply.outputs.applied != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push origin HEAD:main
+          # A push made by this workflow doesn't start other workflows, so start the deploy explicitly.
+          gh workflow run deploy.yml --ref main

@@ -3,6 +3,8 @@ name: Deploy to Oracle VM
 on:
   push:
     branches: [main]
+    # A commit that only adds patches is handled by apply-patch.yml, which starts this deploy itself.
+    paths-ignore: ['patches/**']
   workflow_dispatch:
 
 concurrency: deploy
