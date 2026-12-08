@@ -1,0 +1,59 @@
+From 127b2f32daef0ed56c6f43454f97bdf4967fdd81 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 14:48:34 -0500
+Subject: [PATCH] README: version page and the patch workflow
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017ymS1ke9GPd2tg9CWTxxjs
+---
+ README.md    | 4 ++++
+ README.ru.md | 4 ++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/README.md b/README.md
+index 1569e18..e15c39a 100644
+--- a/README.md
++++ b/README.md
+@@ -17,6 +17,8 @@ The party game Mafia in two forms that share one database:
+ 
+ Both website addresses lead to the same server: rooms, accounts and points are shared. A login is remembered separately for each address.
+ 
++Which version is live: https://mafianext.duckdns.org/static/version.txt (commit, deploy time, whether the services restarted). The same is in `<meta name="version">` on the main page.
++
+ The first page asks **how you will play**:
+ - **🌐 Everyone on their own device** — the online game: login, rooms, each player sees their role and votes on their own screen.
+ - **📱 One device for everyone** — the host passes one phone or computer around to show roles and enters moves and votes. No login; works offline once the page is loaded (`/static/offline.html`).
+@@ -225,6 +227,8 @@ All texts live in `translations/<lang>.json`. Anyone with an account (website lo
+ 
+ Edit a file on GitHub (pencil icon) or upload a new version → **Commit**. GitHub Actions deploys within about a minute. It first checks the new version in a temporary folder (Python compiles, translation files are valid JSON) and stops if something is broken, leaving the server untouched. Then it pulls the code, installs packages, and restarts the bot and the web server. Running games continue after the restart. Commits that change only `translations/` or READMEs are pulled without a restart.
+ 
++**Patches.** Claude can't `git push` here, and the GitHub connector writes only whole files. So for changes it commits a small patch made with `git format-patch` into `patches/`; `.github/workflows/apply-patch.yml` applies it as a normal commit (`git am --3way`, original message and author), removes the patch, checks the result and starts the deploy. A patch that doesn't apply changes nothing and the run fails. This lets the whole project be steered from a phone.
++
+ The old Cloud Shell routine (`scp` + `ssh` + `systemctl restart`) is no longer needed. Don't edit files directly on the server either, because the next deploy overwrites them.
+ 
+ Logs on the server:
+diff --git a/README.ru.md b/README.ru.md
+index 94f5e57..9541a90 100644
+--- a/README.ru.md
++++ b/README.ru.md
+@@ -17,6 +17,8 @@
+ 
+ Оба адреса сайта ведут на один и тот же сервер: комнаты, аккаунты и очки общие. Вход запоминается отдельно для каждого адреса.
+ 
++Какая версия сейчас на сервере: https://mafianext.duckdns.org/static/version.txt (коммит, время выкладки, был ли перезапуск). То же есть в `<meta name="version">` на главной странице.
++
+ Первая страница спрашивает, **как будете играть**:
+ - **🌐 Каждый со своего устройства** — игра по сети: вход, комнаты, каждый видит свою роль и голосует на своём экране.
+ - **📱 Одно устройство на всех** — ведущий передаёт один телефон или компьютер, чтобы показать роли, и сам отмечает ходы и голоса. Без входа; после загрузки страницы работает и без интернета (`/static/offline.html`).
+@@ -225,6 +227,8 @@ sudo systemctl restart mafiaweb
+ 
+ Отредактируйте файл на GitHub (значок карандаша) или загрузите новую версию → **Commit**. GitHub Actions за минуту всё развернёт. Сначала он проверит новую версию во временной папке (Python компилируется, файлы переводов — правильный JSON) и остановится, если что-то сломано, не трогая сервер. Затем заберёт код, установит пакеты и перезапустит бота и веб-сервер. Идущие партии продолжатся после перезапуска. Коммиты, где поменялись только `translations/` или README, забираются без перезапуска.
+ 
++**Заплатки.** Claude здесь не может делать `git push`, а коннектор GitHub пишет только файлы целиком. Поэтому изменения он коммитит маленькой заплаткой (`git format-patch`) в папку `patches/`; `.github/workflows/apply-patch.yml` применяет её как обычный коммит (`git am --3way`, с исходным описанием и автором), удаляет заплатку, проверяет результат и запускает выкладку. Заплатка, которая не подходит к коду, ничего не меняет, и запуск падает. Так проектом можно управлять с телефона.
++
+ Старая процедура через Cloud Shell (`scp` + `ssh` + `systemctl restart`) больше не нужна. И не правьте файлы прямо на сервере: следующий деплой их перезапишет.
+ 
+ Логи на сервере:
+-- 
+2.43.0
+
