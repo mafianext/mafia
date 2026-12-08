@@ -17,6 +17,8 @@ The party game Mafia in two forms that share one database:
 
 Both website addresses lead to the same server: rooms, accounts and points are shared. A login is remembered separately for each address.
 
+Which version is live: https://mafianext.duckdns.org/static/version.txt (commit, deploy time, whether the services restarted). The same is in `<meta name="version">` on the main page.
+
 The first page asks **how you will play**:
 - **🌐 Everyone on their own device** — the online game: login, rooms, each player sees their role and votes on their own screen.
 - **📱 One device for everyone** — the host passes one phone or computer around to show roles and enters moves and votes. No login; works offline once the page is loaded (`/static/offline.html`).
@@ -224,6 +226,8 @@ All texts live in `translations/<lang>.json`. Anyone with an account (website lo
 ## Everyday workflow
 
 Edit a file on GitHub (pencil icon) or upload a new version → **Commit**. GitHub Actions deploys within about a minute. It first checks the new version in a temporary folder (Python compiles, translation files are valid JSON) and stops if something is broken, leaving the server untouched. Then it pulls the code, installs packages, and restarts the bot and the web server. Running games continue after the restart. Commits that change only `translations/` or READMEs are pulled without a restart.
+
+**Patches.** Claude can't `git push` here, and the GitHub connector writes only whole files. So for changes it commits a small patch made with `git format-patch` into `patches/`; `.github/workflows/apply-patch.yml` applies it as a normal commit (`git am --3way`, original message and author), removes the patch, checks the result and starts the deploy. A patch that doesn't apply changes nothing and the run fails. This lets the whole project be steered from a phone.
 
 The old Cloud Shell routine (`scp` + `ssh` + `systemctl restart`) is no longer needed. Don't edit files directly on the server either, because the next deploy overwrites them.
 
