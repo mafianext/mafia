@@ -150,6 +150,14 @@ a { color: inherit; }
 textarea { width: 100%; min-height: 110px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink);
   border-radius: 12px; padding: 11px 14px; font: inherit; resize: vertical; }
 .pill { display: inline-block; font-size: 13px; padding: 2px 10px; border-radius: 999px; background: var(--soft); }
+.choices { display: grid; gap: 14px; margin: 22px 0 8px; }
+@media (min-width: 700px) { .choices { grid-template-columns: 1fr 1fr; } }
+.choice { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; text-align: left; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: 18px; padding: 22px 20px; cursor: pointer; text-decoration: none; font: inherit; width: 100%; }
+.choice:hover { border-color: var(--accent); }
+.choice .ico { font-size: 34px; line-height: 1; display: block; margin-bottom: 10px; }
+.choice b { font: 400 24px/1.2 var(--display); display: block; margin-bottom: 8px; }
+.choice span.d { color: var(--muted); font-size: 15px; }
 </style>
 </head>
 <body data-theme="day">
@@ -179,6 +187,8 @@ const UI = { view: null, showRole: false, lastDice: null, guestGender: null, pag
   rev: null, revEdit: null };
 const params = new URLSearchParams(location.search);
 let pendingRoom = parseInt(params.get("room"), 10) || null;
+if (params.has("choose")) localSet("mafia-mode", null);
+if (pendingRoom) localSet("mafia-mode", "online");
 
 const lang = () => (ST && ST.me && ST.me.lang) || localGet("mafia-lang") || ((navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en");
 function localGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -322,6 +332,16 @@ function inboxBlock(R) {
 }
 
 // ---------- login, rooms, profile ----------
+function viewChoose() {
+  return `<div class="narrow">${topBar()}<h1 class="brand">${t("title")}</h1>
+    <h2>${t("choose_title")}</h2>
+    <div class="choices">
+      <button class="choice" data-act="modeOnline"><span class="ico" aria-hidden="true">🌐</span>
+        <b>${t("mode_online")}</b><span class="d">${t("mode_online_hint")}</span></button>
+      <a class="choice" href="/static/offline.html"><span class="ico" aria-hidden="true">📱</span>
+        <b>${t("mode_single")}</b><span class="d">${t("mode_single_hint")}</span></a>
+    </div></div>`;
+}
 function viewLogin() {
   const mode = UI.auth, g = UI.guestGender;
   const tabs = ["login", "register", "code", "guest"].map(k =>
@@ -345,7 +365,7 @@ function viewLogin() {
   }
   return `<div class="narrow">${topBar()}<h1 class="brand">${t("title")}</h1><p class="tagline">${t("tagline")}</p>
     <div class="tabs" role="tablist">${tabs}</div>${form}
-    <p class="small" style="margin-top:22px"><a href="/static/offline.html">📱 ${t("offline_link")}</a></p></div>`;
+    <p class="small" style="margin-top:22px"><button class="btn quiet" style="padding-left:0" data-act="modeChoose">‹ ${t("change_mode")}</button></p></div>`;
 }
 
 function roomStatus(r) {
@@ -361,7 +381,8 @@ function viewRooms() {
   return `<div class="narrow">${topBar()}<h1 class="brand">${t("title")}</h1><p class="tagline">${t("tagline")}</p>
     <h2>${t("rooms_title")}</h2>${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">${t("rooms_empty")}</p>`}
     <div class="tools"><button class="btn quiet" data-act="page" data-x="leaders">🏆 ${t("leaders_btn")}</button>
-      ${trLinks()}${ST.me.owner ? `<button class="btn quiet" data-act="page" data-x="admin">🛠 ${t("admin")}</button>` : ""}</div>
+      ${trLinks()}${ST.me.owner ? `<button class="btn quiet" data-act="page" data-x="admin">🛠 ${t("admin")}</button>` : ""}
+      <a class="btn quiet" href="/static/offline.html">📱 ${t("mode_single")}</a></div>
     ${dock("➕ " + t("new_room"), "create")}</div>`;
 }
 function viewProfile() {
@@ -740,7 +761,7 @@ function render() {
   document.documentElement.lang = lang();
   document.body.dataset.theme = R && R.phase === "night" && !(R.host_view && R.host_view.story_pending) ? "night" : "day";
   let html;
-  if (!token) html = viewLogin();
+  if (!token) html = localGet("mafia-mode") === "online" ? viewLogin() : viewChoose();
   else if (!ST) html = `<p class="muted" style="padding-top:40px">${t("connecting")}</p>`;
   else if (UI.page === "profile") html = viewProfile();
   else if (UI.page === "leaders") html = viewLeaders();
@@ -780,6 +801,8 @@ const val = id => (document.getElementById(id) || {}).value || "";
 const q = sel => document.querySelector(sel) || {};
 
 const ACT = {
+  modeOnline() { localSet("mafia-mode", "online"); render(); window.scrollTo(0, 0); },
+  modeChoose() { localSet("mafia-mode", null); render(); window.scrollTo(0, 0); },
   auth(x) { UI.auth = x; UI.code = null; render(); },
   guestGender(x) { UI.guestGender = UI.guestGender === x ? null : x; render(); },
   guest() { login("/api/guest", { nick: val("fNick"), gender: UI.guestGender, lang: lang() }); },

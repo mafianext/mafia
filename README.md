@@ -7,6 +7,22 @@ The party game Mafia in two forms that share one database:
 - **@MafiaNextBot** — the Telegram bot (`mafia_bot.py`).
 - **MafiaNext Web** — the same game on a website, for people who play from a computer (or phone) and may not have Telegram. Everyone plays from their own device: secret roles, night moves, voting and tie duels happen on each player's screen. The host runs the game from theirs (`web_server.py` + `web/index.html`).
 
+## Where to play
+
+| Address | When to use it |
+|---|---|
+| **https://mafianext.duckdns.org** | The main address. Free domain from [DuckDNS](https://www.duckdns.org), HTTPS from Let's Encrypt via Caddy |
+| **https://fragrant-field-aef8.shamilganiev7.workers.dev** | The same site through Cloudflare Workers, for networks that block `duckdns.org` (for example, a school filter). See step 10 |
+| **[t.me/MafiaNextBot](https://t.me/MafiaNextBot)** | The Telegram bot |
+
+Both website addresses lead to the same server: rooms, accounts and points are shared. A login is remembered separately for each address.
+
+The first page asks **how you will play**:
+- **🌐 Everyone on their own device** — the online game: login, rooms, each player sees their role and votes on their own screen.
+- **📱 One device for everyone** — the host passes one phone or computer around to show roles and enters moves and votes. No login; works offline once the page is loaded (`/static/offline.html`).
+
+The choice is remembered; "Other way to play" on the login page (or `/?choose`) shows it again. Invite links (`/?room=3`) go straight to the online game.
+
 The web server imports the bot's own code, so the rules, roles, night order, stories and points are identical. Rooms and games on the site and in Telegram are separate.
 
 **Accounts.** On the site people log in with a username and password, or play as a guest. Someone who also plays in the bot sends `/web` to the bot, enters the code on the site, and gets **one account** with one nickname, one points total and one history for both.
@@ -21,7 +37,7 @@ The web server imports the bot's own code, so the rules, roles, night order, sto
 | `i18n.py` | Translation suggestions: validation, review queue, language moderators |
 | `web_server.py` | Web game server: rooms, game flow, logins, WebSocket updates |
 | `web/index.html` | The multiplayer web app (served by `web_server.py`) |
-| `web/offline.html` | One-phone "host mode" version, works without a server |
+| `web/offline.html` | "One device for everyone" version: the host runs the game from one device, works without a server |
 | `deploy/mafiaweb.service` | systemd service for the web server |
 | `deploy/Caddyfile` | HTTPS proxy config (Caddy gets the certificate automatically) |
 | `deploy/cloudflare-worker.js` | Second address on Cloudflare Workers, for networks that block duckdns.org |
@@ -185,7 +201,7 @@ Some networks, like school filters, block dynamic-DNS domains such as `duckdns.o
    printf '\nPROXY_SECRET=paste-the-key\n' >> ~/mafia/.env
    sudo systemctl restart mafiaweb
    ```
-6. Open `https://mafianext.<your-name>.workers.dev` (the address is shown on the worker's page).
+6. Open `https://fragrant-field-aef8.shamilganiev7.workers.dev` (the address is shown on the worker's page).
 
 The key lets the server see each player's real IP through Cloudflare, so the login lockout after wrong passwords applies to that one player, not to everyone on the same network. Without the key the site still works.
 

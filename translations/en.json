@@ -445,7 +445,13 @@
     "tr_github_err": "Last GitHub commit error: {v}",
     "tr_github_ok": "GitHub connected: every approval is its own commit.",
     "tr_unsaved": "No account",
-    "admin_no_login": "no website login"
+    "admin_no_login": "no website login",
+    "choose_title": "How will you play?",
+    "mode_online": "Everyone on their own device",
+    "mode_online_hint": "Online: every player has their own screen with a secret role, night moves and voting. Needs a login and internet.",
+    "mode_single": "One device for everyone",
+    "mode_single_hint": "The host runs the game from one phone or computer: passes it around to show roles and enters moves and votes. No login, works even offline.",
+    "change_mode": "Other way to play"
   },
   "ROLE_NAMES": {
     "mafia": [
