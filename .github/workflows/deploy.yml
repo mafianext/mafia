@@ -11,7 +11,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Pull, install, restart
+      - name: Check, pull, restart if needed
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -21,8 +21,34 @@ jobs:
             set -e
             cd ~/mafia
             git fetch --quiet origin main
+
+            # 1. Check the incoming version in a temporary folder first: if it is broken,
+            #    stop here and the server keeps running the current version untouched.
+            rm -rf /tmp/mafia-check && mkdir /tmp/mafia-check
+            git archive origin/main | tar -x -C /tmp/mafia-check
+            ./venv/bin/python -m py_compile /tmp/mafia-check/*.py
+            ./venv/bin/python -c "import json, glob; [json.load(open(f, encoding='utf-8')) for f in glob.glob('/tmp/mafia-check/translations/*.json')]"
+
+            # 2. Take the new version.
+            CHANGED=$(git diff --name-only HEAD origin/main)
             git reset --hard origin/main
-            ./venv/bin/pip install --quiet -r requirements.txt
-            sudo systemctl restart mafiabot mafiaweb
-            sleep 4
-            systemctl is-active mafiabot mafiaweb
+
+            # 3. Translations, READMEs and Cloudflare files are picked up without a restart.
+            RESTART=no
+            if [ -z "$CHANGED" ] || echo "$CHANGED" | grep -qvE '^(translations/|README|wrangler\.jsonc$|deploy/cloudflare-worker\.js$)'; then
+              ./venv/bin/pip install --quiet -r requirements.txt
+              RESTART=yes
+            fi
+
+            # 4. Version stamp, readable from outside: /static/version.txt and a meta tag on the main page.
+            COMMIT=$(git log -1 --format=%h)
+            NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            printf '%s\n%s\ndeployed %s, restart: %s\n' "$COMMIT" "$(git log -1 --format=%s)" "$NOW" "$RESTART" > web/version.txt
+            sed -i "0,/<head>/s||<head>\n<meta name=\"version\" content=\"$COMMIT $NOW restart:$RESTART\">|" web/index.html
+
+            if [ "$RESTART" = yes ]; then
+              sudo systemctl restart mafiabot mafiaweb
+              sleep 4
+              systemctl is-active mafiabot mafiaweb
+            fi
+            cat web/version.txt

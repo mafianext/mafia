@@ -10,3 +10,7 @@ profiles.json
 venv/
 __pycache__/
 *.pyc
+# written on the server by each deploy
+web/version.txt
+# half-written translation files
+translations/*.tmp
